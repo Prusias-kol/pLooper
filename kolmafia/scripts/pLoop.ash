@@ -600,9 +600,7 @@ void dmt_dupe() {
 
 void usePunchingMirrorForPvp() {
     item mirror = $item[punching mirror];
-    if (get_property("_punchingMirrorUsed").to_boolean()
-            || get_property("prusias_ploop_neverPvpOverride").to_boolean()
-            || !hippy_stone_broken() || !is_unrestricted(mirror)) return;
+    if (get_property("_punchingMirrorUsed").to_boolean() || !is_unrestricted(mirror)) return;
 
     // Retrieve personal copies explicitly so Mafia cannot silently pull a stash copy.
     if (item_amount(mirror) == 0 && get_property("autoSatisfyWithCloset").to_boolean()
@@ -626,6 +624,19 @@ void usePunchingMirrorForPvp() {
     }
 }
 
+void collectBonusPvpFights() {
+    if (get_property("prusias_ploop_neverPvpOverride").to_boolean() || !hippy_stone_broken()) return;
+
+    usePunchingMirrorForPvp();
+    // Mafia tracks the wrestling mat click under the rumpus room slot number.
+    if (!can_interact() || get_property("_clanRumpusSpot5Visited").to_boolean() || get_clan_id() == 0) return;
+    visit_url("clan_rumpus.php", false);
+    if (!(get_clan_rumpus() contains "Wrestling Mat")) return;
+
+    visit_url("clan_rumpus.php?action=click&spot=5&furni=1", false);
+    refresh_status();
+}
+
 void prepPvp() {
     if (get_property("prusias_ploop_neverPvpOverride").to_boolean()) {
         print("PLOOP: PVP is disabled by user preference", "red");
@@ -638,7 +649,7 @@ void prepPvp() {
     if (item_amount($item[School of Hard Knocks Diploma]) > 0 && !get_property("_hardKnocksDiplomaUsed").to_boolean()) {
         cli_execute("use School of Hard Knocks Diploma");
     }
-    usePunchingMirrorForPvp();
+    collectBonusPvpFights();
 
     item fire = $item[CSA fire-starting kit];
     if (item_amount(fire) > 0 && !get_property("_fireStartingKitUsed").to_boolean()) {
@@ -1616,8 +1627,8 @@ void spendPvpFightsIfNeeded() {
         if (pvp_attacks_left() > 0) print("PLOOP: PVP is disabled by user preference", "red");
         return;
     }
-    // A mirror can give us fights even when the starting count is zero.
-    usePunchingMirrorForPvp();
+    // The mirror and mat can give us fights even when the starting count is zero.
+    collectBonusPvpFights();
     if (pvp_attacks_left() > 0) cli_execute("pvp_mab");
 }
 
@@ -1847,7 +1858,7 @@ void runPreAscensionPhase(boolean halloween) {
     useCombo(false);
 
     if (halloween) {
-        if (pvp_attacks_left() == 0) usePunchingMirrorForPvp();
+        if (pvp_attacks_left() == 0) collectBonusPvpFights();
         if (pvp_attacks_left() > 0) {
             prepPvp();
             spendPvpFightsIfNeeded();
