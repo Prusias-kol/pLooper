@@ -1702,11 +1702,14 @@ void burnLeg1PearloLeftovers() {
         }
     }
     print("Leg 1 pearlo: burning " + my_adventures() + " leftover adventures at " + farm + " with organ gear equipped.", "teal");
+    int freeEncounters = 0;
     while (my_adventures() > 0) {
         equipLeg1PearloOrgans();
         if (!can_adventure(farm) || have_effect($effect[Beaten Up]) > 0 || !restore_hp(my_maxhp()))
             abort("ERROR_PLOOP: Cannot burn Leg 1 turns safely at " + farm + ".");
-        if (!attackAt(farm)) abort("ERROR_PLOOP: Leg 1 turn burn did not spend an adventure at " + farm + ".");
+        if (attackAt(farm)) freeEncounters = 0;
+        else if (++freeEncounters >= 3)
+            abort("ERROR_PLOOP: Three consecutive encounters at " + farm + " spent no adventures. Check the last encounter before rerunning preascend.");
     }
 }
 
