@@ -1126,7 +1126,7 @@ void ascendToValhalla() {
 
 }
 
-void preCSrun() {
+void preCSrun(boolean splitDiet) {
     cli_execute("garden pick");
     if (get_property("prusias_ploop_preAscendGarden") != "")
 	if (available_amount(get_property("prusias_ploop_preAscendGarden").to_item()) > 0)
@@ -1134,7 +1134,7 @@ void preCSrun() {
     use_familiar($familiar[Stooper]);
     if (available_amount($item[tiny stillsuit]) > 0 || have_equipped($item[tiny stillsuit]))
         cli_execute("drink stillsuit distillate");
-    else
+    else if (!splitDiet)
         cli_execute("CONSUME ALL VALUE " + (get_property("valueOfAdventure").to_int()));
 
     
@@ -1564,11 +1564,12 @@ boolean prepareLeg1Pearlo(boolean halloween) {
         print("Leg 1 pearlo: remove custom Garbo turns/nodiet arguments to let pLoop manage its limited pass.", "orange");
         return false;
     }
-    string report;
+    int turns;
     string errorMessage = catch {
-        report = cli_execute_output("pearlo profit drunk overcapped !force");
+        turns = leg1PearloBudget(cli_execute_output("pearlo profit drunk !overcapped !force"));
+        if (turns == 0)
+            turns = leg1PearloBudget(cli_execute_output("pearlo profit drunk overcapped !force"));
     };
-    int turns = leg1PearloBudget(report);
     if (errorMessage != "" || turns == 0) {
         print("Leg 1 pearlo: no profitable unfinished pearl confirmed; running normal Garbo.", "blue");
         if (errorMessage != "") print(errorMessage, "orange");
@@ -1632,6 +1633,80 @@ void spendPvpFightsIfNeeded() {
     if (pvp_attacks_left() > 0) cli_execute("pvp_mab");
 }
 
+void equipOrganExtenders(boolean includeLiverExtenders, boolean includeFoodSpleenExtenders) {
+    foreach extender in $items[angelbone totem, devilbone corset, devilbone greaves, angelbone chopsticks, angelbone dice, devilbone rosary] {
+        boolean liverExtender = numeric_modifier(extender, "Liver Capacity") > 0;
+        if (liverExtender ? !includeLiverExtenders : !includeFoodSpleenExtenders) continue;
+        if (have_equipped(extender) || !can_equip(extender)) continue;
+        if (item_amount(extender) == 0) {
+            if (closet_amount(extender) == 0) continue;
+            if (!take_closet(1, extender)) abort("ERROR_PLOOP: Could not retrieve " + extender + " for the organ diet.");
+        }
+        slot place = to_slot(extender);
+        if (place == $slot[acc1]) {
+            // Keep the capacity accessories already equipped.
+            foreach candidate in $slots[acc3, acc2, acc1] {
+                if (!($items[angelbone chopsticks, angelbone dice, devilbone rosary] contains equipped_item(candidate))) {
+                    place = candidate;
+                    break;
+                }
+            }
+        }
+        if (!equip(place, extender)) abort("ERROR_PLOOP: Could not equip " + extender + " for the organ diet.");
+    }
+}
+
+item[slot] saveEquippedGear() {
+    item[slot] gear;
+    foreach place in $slots[hat, weapon, off-hand, back, shirt, pants, acc1, acc2, acc3]
+        gear[place] = equipped_item(place);
+    return gear;
+}
+
+void restoreEquippedGear(item[slot] gear) {
+    if (weapon_hands(gear[$slot[weapon]]) > 1 && equipped_item($slot[off-hand]) != $item[none]
+            && !equip($slot[off-hand], $item[none]))
+        abort("ERROR_PLOOP: Could not clear the off-hand to restore equipment.");
+    if (weapon_hands(equipped_item($slot[weapon])) > 1 && gear[$slot[off-hand]] != $item[none]
+            && !equip($slot[weapon], $item[none]))
+        abort("ERROR_PLOOP: Could not clear the weapon slot to restore equipment.");
+    foreach place, piece in gear {
+        if (equipped_item(place) != piece && !equip(place, piece))
+            abort("ERROR_PLOOP: Could not restore the " + place + " slot.");
+    }
+}
+
+void consumeNightcapDiet(string checkpoint, string stage, string nextStage, int mpa, boolean resuming) {
+    string resumeCommand = checkpoint == leg1PearloStage ? "ploop run preascend" : "ploop run nightcap";
+    boolean liverOnly = stage == "liver";
+    item[slot] originalGear = saveEquippedGear();
+    try {
+        if (liverOnly && have_familiar($familiar[Stooper]) && my_familiar() != $familiar[Stooper]
+                && !use_familiar($familiar[Stooper]))
+            abort("ERROR_PLOOP: Could not equip Stooper for the nightcap.");
+        equipOrganExtenders(true, !liverOnly);
+        if (my_inebriety() > inebriety_limit() && !resuming)
+            abort("ERROR_PLOOP: Nightcap started overdrunk at " + my_inebriety() + "/" + inebriety_limit() + ".");
+        if (stage != "") set_property(checkpoint, stage);
+        boolean consumed = true;
+        if (my_inebriety() <= inebriety_limit()) {
+            string diet = liverOnly ? "CONSUME ORGANS 0 " + (inebriety_limit() - my_inebriety()) + " 0" : "CONSUME ALL";
+            consumed = cli_execute(diet + " NIGHTCAP VALUE " + mpa);
+            // Verify with the same liver capacity available to CONSUME.
+            if (have_familiar($familiar[Stooper]) && !use_familiar($familiar[Stooper]))
+                abort("ERROR_PLOOP: Could not verify the nightcap with Stooper.");
+            equipOrganExtenders(true, !liverOnly);
+        }
+        if (my_inebriety() <= inebriety_limit())
+            abort("ERROR_PLOOP: CONSUME did not leave you overdrunk. Check the diet and rerun " + resumeCommand + ".");
+        if (stage != "") set_property(checkpoint, nextStage);
+        if (!consumed)
+            abort("ERROR_PLOOP: CONSUME stopped after overdrinking. Check its output and rerun " + resumeCommand + ".");
+    } finally {
+        restoreEquippedGear(originalGear);
+    }
+}
+
 // Use the same compatible extender set pearlo prefers in wineglass mode.
 void equipLeg1PearloOrgans() {
     item glass = $item[Drunkula's wineglass];
@@ -1641,10 +1716,7 @@ void equipLeg1PearloOrgans() {
             abort("ERROR_PLOOP: Could not clear the weapon slot for the wineglass.");
         if (!equip($slot[off-hand], glass)) abort("ERROR_PLOOP: Could not equip the wineglass.");
     }
-    foreach extender in $items[angelbone chopsticks, devilbone corset, devilbone greaves, angelbone totem] {
-        if (have_equipped(extender) || item_amount(extender) == 0 || !can_equip(extender)) continue;
-        if (!equip(extender)) abort("ERROR_PLOOP: Could not equip " + extender + ".");
-    }
+    equipOrganExtenders(false, true);
     if (my_fullness() > fullness_limit() || my_spleen_use() > spleen_limit())
         abort("ERROR_PLOOP: Equipped organ capacity is too low to adventure. Restore the required gear and rerun preascend.");
 }
@@ -1654,16 +1726,40 @@ string foodSpleenDiet() {
         + max(0, spleen_limit() - my_spleen_use());
 }
 
+void consumeFoodSpleenDiet(int mpa, string resumeChunk) {
+    if (!cli_execute(foodSpleenDiet() + " VALUE " + mpa))
+        abort("ERROR_PLOOP: The stomach and spleen diet stopped. Check CONSUME and rerun ploop run " + resumeChunk + ".");
+}
+
 int leg1ExpandedDietYield() {
-    if (fullness_limit() <= my_fullness() && spleen_limit() <= my_spleen_use()) return 0;
-    string report = cli_execute_output(foodSpleenDiet() + " SIM");
-    matcher yield = create_matcher("Adventure yield should be roughly ([0-9,]+)-[0-9,]+", report);
-    if (!yield.find()) abort("ERROR_PLOOP: Could not read the expanded CONSUME simulation. Rerun preascend after checking CONSUME.");
-    return yield.group(1).replace_string(",", "").to_int();
+    item[slot] originalGear = saveEquippedGear();
+    int adventures;
+    try {
+        equipOrganExtenders(false, true);
+        if (fullness_limit() > my_fullness() || spleen_limit() > my_spleen_use()) {
+            string report = cli_execute_output(foodSpleenDiet() + " SIM");
+            matcher yield = create_matcher("Adventure yield should be roughly ([0-9,]+)-[0-9,]+", report);
+            if (!yield.find()) abort("ERROR_PLOOP: Could not read the expanded CONSUME simulation. Rerun preascend after checking CONSUME.");
+            string minimumYield = yield.group(1);
+            string digits = replace_string(minimumYield, ",", "");
+            adventures = to_int(digits);
+        }
+    } finally {
+        restoreEquippedGear(originalGear);
+    }
+    return adventures;
 }
 
 boolean ploopEncounterPending() {
     return current_round() > 0 || handling_choice() || in_multi_fight() || choice_follows_fight();
+}
+
+boolean runPearloPass(string command, string resumeChunk) {
+    if (my_adventures() <= 0) return true;
+    boolean completed = cli_execute(command);
+    if (ploopEncounterPending() || have_effect($effect[Beaten Up]) > 0)
+        abort("ERROR_PLOOP: Check the last Pearlo encounter before rerunning ploop run " + resumeChunk + ".");
+    return completed;
 }
 
 boolean attackAt(location farm) {
@@ -1724,26 +1820,30 @@ void runLeg1PearloPreAscend() {
     if (stage == "initialDone") {
         // Record the start before CONSUME; the live liver check avoids a second
         // nightcap if the drink succeeded just before an interruption.
-        set_property(leg1PearloStage, "nightcapping");
-        if (my_inebriety() == inebriety_limit() && my_familiar() != $familiar[Stooper]) preCSrun();
-        stage = "nightcapping";
+        set_property(leg1PearloStage, "liver");
+        if (my_inebriety() == inebriety_limit() && my_familiar() != $familiar[Stooper]) preCSrun(true);
+        stage = "liver";
     }
-    if (stage == "nightcapping") {
-        if (my_inebriety() <= inebriety_limit()) {
-            // Match the normal pre-ascension nightcap valuation.
-            int voa = get_property("valueOfAdventure").to_int() / 2;
-            if (!cli_execute("CONSUME NIGHTCAP VALUE " + voa))
-                abort("ERROR_PLOOP: Leg 1 nightcap failed; rerun preascend to resume.");
-        }
-        if (my_inebriety() <= inebriety_limit()) abort("ERROR_PLOOP: CONSUME did not leave you overdrunk.");
-        set_property(leg1PearloStage, "nightcapped");
+    if (stage == "liver" || stage == "nightcapping") {
+        // An older checkpoint may already have landed its nightcap at the lower limit.
+        if (stage == "nightcapping" && my_inebriety() > inebriety_limit())
+            set_property(leg1PearloStage, "nightcapped");
+        else
+            consumeNightcapDiet(leg1PearloStage, "liver", "nightcapped", get_property("valueOfAdventure").to_int() / 2, true);
         stage = "nightcapped";
     }
     if (stage == "nightcapped") {
-        equipLeg1PearloOrgans();
         int dietYield = leg1ExpandedDietYield();
         int needed = get_property(leg1PearloTurns).to_int();
         int reserve = max(0, needed - dietYield);
+        if (my_adventures() > reserve && !needsStomachOrSpleenGear()) {
+            int firstPearl;
+            foreach zone, estimate in profitablePearloZoneTurns(cli_execute_output("pearlo profit drunk !overcapped !force")) {
+                if (firstPearl == 0 || estimate < firstPearl) firstPearl = estimate;
+            }
+            // Keep enough for one pearl before relying on turns from the expanded diet.
+            if (firstPearl > 0) reserve = max(reserve, firstPearl + 5);
+        }
         print("Leg 1 pearlo: keeping " + reserve + " adventures before the expanded diet (estimated minimum yield " + dietYield + ").", "teal");
         if (my_adventures() > reserve && !needsStomachOrSpleenGear()) {
             // An absolute floor stays valid across Garbo's Digitize retries.
@@ -1755,11 +1855,17 @@ void runLeg1PearloPreAscend() {
         stage = "limitedDone";
     }
     if (stage == "limitedDone") {
-        // A limited Garbo pass can change buffs, gear, or Fishy. Confirm the
-        // economics again before committing extra organs.
+        if (!needsStomachOrSpleenGear()
+                && !runPearloPass("pearlo !overcapped !force !strand halt=0", "preascend"))
+            print("Leg 1 Pearlo stopped before the expanded diet. Checking the remaining pearls.", "orange");
+        set_property(leg1PearloStage, "checkingPearls");
+        stage = "checkingPearls";
+    }
+    if (stage == "checkingPearls") {
+        // Reprice unfinished pearls after Garbo and the first Pearlo pass.
         string report = cli_execute_output("pearlo profit drunk overcapped !force");
         if (leg1PearloBudget(report) == 0) {
-            print("Leg 1 pearlo: no profitable zone confirmed after Garbo; skipping the expanded diet.", "blue");
+            print("Leg 1 Pearlo: no profitable unfinished zone; skipping the expanded diet.", "blue");
             set_property(leg1PearloStage, "pearlsDone");
             stage = "pearlsDone";
         } else {
@@ -1771,9 +1877,8 @@ void runLeg1PearloPreAscend() {
         equipLeg1PearloOrgans();
         if (my_inebriety() <= inebriety_limit())
             abort("ERROR_PLOOP: Leg 1 is no longer overdrunk; check the wineglass setup before resuming.");
-        if ((my_fullness() < fullness_limit() || my_spleen_use() < spleen_limit())
-                && !cli_execute(foodSpleenDiet()))
-            abort("ERROR_PLOOP: Expanded diet stopped. Rerun preascend to fill only the remaining capacity.");
+        if (my_fullness() < fullness_limit() || my_spleen_use() < spleen_limit())
+            consumeFoodSpleenDiet(get_property("valueOfAdventure").to_int(), "preascend");
         set_property(leg1PearloStage, "dietDone");
         stage = "dietDone";
     }
@@ -1781,7 +1886,7 @@ void runLeg1PearloPreAscend() {
         equipLeg1PearloOrgans();
         if (my_inebriety() <= inebriety_limit())
             abort("ERROR_PLOOP: Leg 1 is no longer overdrunk; check the wineglass setup before resuming.");
-        if (my_adventures() > 0 && !cli_execute("pearlo overcapped !force !strand halt=0"))
+        if (!runPearloPass("pearlo overcapped !force !strand halt=0", "preascend"))
             abort("ERROR_PLOOP: Leg 1 pearlo stopped. Rerun preascend to resume with the unfinished pearls.");
         set_property(leg1PearloStage, "pearlsDone");
         stage = "pearlsDone";
@@ -1810,7 +1915,7 @@ void runPreAscensionPhase(boolean halloween) {
     }
 
     if (!pearlRoute && my_inebriety() == inebriety_limit() && my_familiar() != $familiar[Stooper]) {
-        preCSrun();
+        preCSrun(false);
     }
     if (!pearlRoute && my_inebriety() - inebriety_limit() == 1 && my_familiar() != $familiar[Stooper]) {
         use_familiar($familiar[Stooper]);
@@ -2286,29 +2391,6 @@ void nightcapFamiliar() {
     }
 }
 
-void equipLeg2OrganGear(boolean includeLiverExtenders, boolean includeFoodSpleenExtenders) {
-    foreach extender in $items[angelbone totem, devilbone corset, devilbone greaves, angelbone chopsticks, angelbone dice, devilbone rosary] {
-        boolean liverExtender = numeric_modifier(extender, "Liver Capacity") > 0;
-        if (liverExtender ? !includeLiverExtenders : !includeFoodSpleenExtenders) continue;
-        if (have_equipped(extender) || !can_equip(extender)) continue;
-        if (item_amount(extender) == 0) {
-            if (closet_amount(extender) == 0) continue;
-            if (!take_closet(1, extender)) abort("ERROR_PLOOP: Could not retrieve " + extender + " for the Leg 2 nightcap.");
-        }
-        slot place = to_slot(extender);
-        if (place == $slot[acc1]) {
-            // Keep the capacity accessories already in the nightcap outfit.
-            foreach candidate in $slots[acc3, acc2, acc1] {
-                if (!($items[angelbone chopsticks, angelbone dice, devilbone rosary] contains equipped_item(candidate))) {
-                    place = candidate;
-                    break;
-                }
-            }
-        }
-        if (!equip(place, extender)) abort("ERROR_PLOOP: Could not equip " + extender + " for the Leg 2 nightcap.");
-    }
-}
-
 void equipNightcapOutfit() {
     foreach key,piece in outfit_pieces(get_property("prusias_ploop_nightcapOutfit")) {
         if (piece == $item[stinky cheese diaper] && available_amount($item[stinky cheese diaper]) == 0) {
@@ -2324,26 +2406,6 @@ void equipNightcapOutfit() {
         cli_execute("equip burning cape");
 }
 
-item[slot] saveRolloverGear() {
-    item[slot] gear;
-    foreach place in $slots[hat, weapon, off-hand, back, shirt, pants, acc1, acc2, acc3]
-        gear[place] = equipped_item(place);
-    return gear;
-}
-
-void restoreRolloverGear(item[slot] gear) {
-    if (weapon_hands(gear[$slot[weapon]]) > 1 && equipped_item($slot[off-hand]) != $item[none]
-            && !equip($slot[off-hand], $item[none]))
-        abort("ERROR_PLOOP: Could not clear the off-hand to restore rollover gear.");
-    if (weapon_hands(equipped_item($slot[weapon])) > 1 && gear[$slot[off-hand]] != $item[none]
-            && !equip($slot[weapon], $item[none]))
-        abort("ERROR_PLOOP: Could not clear the weapon slot to restore rollover gear.");
-    foreach place, piece in gear {
-        if (equipped_item(place) != piece && !equip(place, piece))
-            abort("ERROR_PLOOP: Could not restore the rollover " + place + ".");
-    }
-}
-
 // Split diet: liver -> pearlsBeforeFill -> fill -> dress.
 // Full diet: drink -> dress. Both finish with overflow -> final (hook started).
 string leg2NightcapStage = "_prusias_ploop_leg2OverflowPending";
@@ -2352,7 +2414,7 @@ string leg2RolloverOutfit = "_prusias_ploop_leg2RolloverOutfit";
 void checkpointRolloverOutfit() {
     buffer saved;
     saved.append(my_familiar().to_int() + "," + equipped_item($slot[familiar]).to_int());
-    foreach place, piece in saveRolloverGear()
+    foreach place, piece in saveEquippedGear()
         saved.append(";" + place + "," + piece.to_int());
     set_property(leg2RolloverOutfit, saved.to_string());
 }
@@ -2371,7 +2433,7 @@ void restoreRolloverOutfitCheckpoint() {
     }
     if (my_familiar() != rolloverFamiliar && !use_familiar(rolloverFamiliar))
         abort("ERROR_PLOOP: Could not restore the rollover familiar.");
-    restoreRolloverGear(gear);
+    restoreEquippedGear(gear);
     if (equipped_item($slot[familiar]) != familiarItem && !equip($slot[familiar], familiarItem))
         abort("ERROR_PLOOP: Could not restore the rollover familiar equipment.");
 }
@@ -2380,33 +2442,6 @@ int nightcapMPA() {
     string mpa = get_property("prusias_ploop_nightcapMPA");
     if (mpa == "" || mpa.to_lower_case() == "false") mpa = get_property("valueOfAdventure");
     return mpa.to_int();
-}
-
-void consumeNightcapDiet(string stage, boolean resuming) {
-    boolean liverOnly = stage == "liver";
-    item[slot] rolloverGear = saveRolloverGear();
-    try {
-        equipLeg2OrganGear(true, !liverOnly);
-        if (my_inebriety() > inebriety_limit() && !resuming)
-            abort("ERROR_PLOOP: Nightcap started overdrunk at " + my_inebriety() + "/" + inebriety_limit() + ".");
-        if (stage != "") set_property(leg2NightcapStage, stage);
-        boolean consumed = true;
-        if (my_inebriety() <= inebriety_limit()) {
-            string diet = liverOnly ? "CONSUME ORGANS 0 " + (inebriety_limit() - my_inebriety()) + " 0" : "CONSUME ALL";
-            consumed = cli_execute(diet + " NIGHTCAP VALUE " + nightcapMPA());
-            // Verify with the same liver capacity available to CONSUME.
-            if (have_familiar($familiar[Stooper]) && !use_familiar($familiar[Stooper]))
-                abort("ERROR_PLOOP: Could not verify the nightcap with Stooper.");
-            equipLeg2OrganGear(true, !liverOnly);
-        }
-        if (my_inebriety() <= inebriety_limit())
-            abort("ERROR_PLOOP: CONSUME did not leave you overdrunk. Check the diet and rerun ploop run nightcap.");
-        if (stage != "") set_property(leg2NightcapStage, liverOnly ? "pearlsBeforeFill" : "dress");
-        if (!consumed)
-            abort("ERROR_PLOOP: CONSUME stopped after overdrinking. Check its output and rerun ploop run nightcap.");
-    } finally {
-        restoreRolloverGear(rolloverGear);
-    }
 }
 
 void prepareNightcap(boolean splitDiet) {
@@ -2471,9 +2506,7 @@ void farmLeg2NightcapPearls(boolean beforeFoodSpleen) {
     print("Running Leg 2 Pearlo with Drunkula's wineglass "
         + (beforeFoodSpleen ? "before filling stomach and spleen." : "after the nightcap diet."), "teal");
     try {
-        boolean completed = cli_execute(leg2PearloCommand(beforeFoodSpleen));
-        if (ploopEncounterPending() || have_effect($effect[Beaten Up]) > 0)
-            abort("ERROR_PLOOP: Check the last Pearlo encounter before rerunning ploop run nightcap.");
+        boolean completed = runPearloPass(leg2PearloCommand(beforeFoodSpleen), "nightcap");
         if (!completed) print("Leg 2 nightcap Pearlo stopped. Continuing nightcap.", "orange");
         // Save a finished Pearlo pass even if restoring the outfit fails.
         if (beforeFoodSpleen) set_property(leg2NightcapStage, "fill");
@@ -2571,36 +2604,45 @@ void burnLeg2Overflow(int floor) {
     if (turns <= 0) return;
     if (ploopEncounterPending()) abort("ERROR_PLOOP: Finish the current encounter before burning Leg 2 overflow.");
 
-    location barf = $location[Barf Mountain];
+    location farm = $location[Barf Mountain];
     boolean overdrunk = my_inebriety() > inebriety_limit();
-    if (can_adventure(barf) && (!overdrunk || bringWineglassToInventory())) {
-        if (my_fullness() > fullness_limit() || my_spleen_use() > spleen_limit()) {
-            int baselineLiver = inebriety_limit() - equippedOrganCapacity("Liver Capacity")
-                - (my_familiar() == $familiar[Stooper] ? 1 : 0);
-            // The two liver extenders and Stooper can add at most three.
-            equipLeg2OrganGear(my_inebriety() <= baselineLiver + 3, true);
+    boolean canFight = !overdrunk || bringWineglassToInventory();
+    if (!can_adventure(farm) || !canFight) {
+        if (available_amount($item[Beach Comb]) > 0 || available_amount($item[driftwood beach comb]) > 0) {
+            print("Leg 2 overflow: combing for up to " + turns + " paid adventures.", "teal");
+            string comboError = catch {
+                useCombo(turns, true);
+            };
+            if (ploopEncounterPending())
+                abort("ERROR_PLOOP: Finish the beach choice before rerunning ploop run nightcap.");
+            if (comboError != "") print("Leg 2 overflow: Combo stopped: " + comboError, "orange");
         }
-        if (overdrunk && !have_equipped($item[Drunkula's wineglass])) {
-            if (weapon_hands(equipped_item($slot[weapon])) > 1 && !equip($slot[weapon], $item[none]))
-                abort("ERROR_PLOOP: Could not clear the weapon slot for Drunkula's wineglass.");
-            if (!equip($slot[off-hand], $item[Drunkula's wineglass]))
-                abort("ERROR_PLOOP: Could not equip Drunkula's wineglass for Leg 2 overflow.");
-        }
-        if (equipped_item($slot[weapon]) == $item[none] && can_equip($item[June cleaver])
-                && item_amount($item[June cleaver]) > 0)
-            equip($slot[weapon], $item[June cleaver]);
-        print("Leg 2 overflow: spending " + turns + " adventures at Barf Mountain.", "teal");
-        int freeEncounters = 0;
-        while (my_adventures() > floor) {
-            if (attackAt(barf)) freeEncounters = 0;
-            else if (++freeEncounters >= 3)
-                abort("ERROR_PLOOP: Three turns at Barf Mountain spent no adventures. Check the last encounter before rerunning nightcap.");
-        }
-    } else {
-        print("Leg 2 overflow: combing for up to " + turns + " paid adventures.", "teal");
-        useCombo(turns, true);
-        if (ploopEncounterPending())
-            abort("ERROR_PLOOP: Finish the beach choice before rerunning ploop run nightcap.");
+        if (my_adventures() <= floor) return;
+        farm = $location[The Dire Warren];
+        if (!can_adventure(farm) || !canFight) return;
+    }
+
+    if (my_fullness() > fullness_limit() || my_spleen_use() > spleen_limit()) {
+        int baselineLiver = inebriety_limit() - equippedOrganCapacity("Liver Capacity")
+            - (my_familiar() == $familiar[Stooper] ? 1 : 0);
+        // The two liver extenders and Stooper can add at most three.
+        equipOrganExtenders(my_inebriety() <= baselineLiver + 3, true);
+    }
+    if (overdrunk && !have_equipped($item[Drunkula's wineglass])) {
+        if (weapon_hands(equipped_item($slot[weapon])) > 1 && !equip($slot[weapon], $item[none]))
+            abort("ERROR_PLOOP: Could not clear the weapon slot for Drunkula's wineglass.");
+        if (!equip($slot[off-hand], $item[Drunkula's wineglass]))
+            abort("ERROR_PLOOP: Could not equip Drunkula's wineglass for Leg 2 overflow.");
+    }
+    if (equipped_item($slot[weapon]) == $item[none] && can_equip($item[June cleaver])
+            && item_amount($item[June cleaver]) > 0)
+        equip($slot[weapon], $item[June cleaver]);
+    print("Leg 2 overflow: spending " + (my_adventures() - floor) + " adventures at " + farm + ".", "teal");
+    int freeEncounters = 0;
+    while (my_adventures() > floor) {
+        if (attackAt(farm)) freeEncounters = 0;
+        else if (++freeEncounters >= 3)
+            abort("ERROR_PLOOP: Three consecutive encounters at " + farm + " spent no adventures. Check the last encounter before rerunning nightcap.");
     }
 }
 
@@ -2660,11 +2702,13 @@ void runNightcapPhase(boolean halloween) {
                     && !needsStomachOrSpleenGear() && bringWineglassToInventory();
                 prepareNightcap(splitDiet);
                 checkpointRolloverOutfit();
-                consumeNightcapDiet(splitDiet ? "liver" : "drink", false);
+                consumeNightcapDiet(leg2NightcapStage, splitDiet ? "liver" : "drink",
+                    splitDiet ? "pearlsBeforeFill" : "dress", nightcapMPA(), false);
                 break;
             case "liver":
             case "drink":
-                consumeNightcapDiet(stage, true);
+                consumeNightcapDiet(leg2NightcapStage, stage,
+                    stage == "liver" ? "pearlsBeforeFill" : "dress", nightcapMPA(), true);
                 break;
             case "true":
                 // A pending burn saved by an older version only has the configured outfit.
@@ -2688,9 +2732,8 @@ void runNightcapPhase(boolean halloween) {
         }
         if (dietStage == "fill") {
             try {
-                equipLeg2OrganGear(false, true);
-                if (!cli_execute(foodSpleenDiet() + " VALUE " + nightcapMPA()))
-                    abort("ERROR_PLOOP: The stomach and spleen diet stopped. Check CONSUME and rerun ploop run nightcap.");
+                equipOrganExtenders(false, true);
+                consumeFoodSpleenDiet(nightcapMPA(), "nightcap");
                 set_property(leg2NightcapStage, "dress");
             } finally {
                 restoreRolloverOutfitCheckpoint();
@@ -2706,7 +2749,7 @@ void runNightcapPhase(boolean halloween) {
         }
     } else if (halloween && kingLiberated && my_inebriety() == inebriety_limit() && my_adventures() < 5) {
         prepareNightcap(false);
-        consumeNightcapDiet("", false);
+        consumeNightcapDiet("", "", "", nightcapMPA(), false);
         nightcapFamiliar();
         print("Consider using wineglass to burn the rest of your turns for halloween!", "red");
     }
