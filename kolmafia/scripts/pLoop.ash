@@ -349,7 +349,7 @@ void optional_help_info() {
     output.append(ploopHelpOptionHtml("prusias_ploop_optOutSmoking", "Set to <b>true</b> to skip the four pre-ascension campfire smokes at Getaway Campsite."));
     output.append(ploopHelpOptionHtml("prusias_ploop_disableOffhandRemarkable", "Set to <b>true</b> to skip casting Offhand Remarkable during nightcap setup."));
     output.append(ploopHelpSectionHtml("PvP") + "<br>");
-    output.append(ploopHelpOptionHtml("prusias_ploop_alwaysPvP", "Set to <b>true</b> to break the Hippy Stone and run PvP at nightcap. Your items can be looted over rollover."));
+    output.append(ploopHelpOptionHtml("prusias_ploop_alwaysPvP", "Set to <b>true</b> to break the Hippy Stone at startup and at the start of Leg 2, and run PvP at nightcap. Your items can be looted over rollover."));
     output.append(ploopHelpOptionHtml("prusias_ploop_leg1PvP", "Set to <b>true</b> to break the Hippy Stone before leg 1 Garbo, opening you to looting earlier in the day."));
     output.append(ploopHelpOptionHtml("prusias_ploop_neverPvpOverride", "Set to <b>true</b> to skip pLoop's PvP actions."));
     output.append(ploopHelpOptionHtml("prusias_ploop_useAdvForPvpAtBoxingDaycare", "Set to <b>true</b> to spend 1 adventure on PvP fights at Boxing Daycare."));
@@ -635,6 +635,13 @@ void collectBonusPvpFights() {
 
     visit_url("clan_rumpus.php?action=click&spot=5&furni=1", false);
     refresh_status();
+}
+
+void breakPvpStoneIfAlwaysEnabled() {
+    if (get_property("prusias_ploop_alwaysPvP").to_boolean()
+            && !get_property("prusias_ploop_neverPvpOverride").to_boolean()
+            && !hippy_stone_broken())
+        visit_url("peevpee.php?action=smashstone&pwd&confirm=on", true);
 }
 
 void prepPvp() {
@@ -1990,6 +1997,7 @@ void runLoopScriptPhase(boolean halloween) {
     }
 
     print("In 2nd leg", "teal");
+    breakPvpStoneIfAlwaysEnabled();
     beforeScriptRuns();
     if (!get_property('kingLiberated').to_boolean() && !smolReadyForPrism()) {
         if (!halloween && get_property("prusias_ploop_pathId") == "49") {
@@ -2301,11 +2309,16 @@ int[string] leg2OverflowPearloEstimates() {
     return profitablePearloZoneTurns(report);
 }
 
+boolean garboUsesCowo() {
+    return create_matcher("(?i)(^|\\s)farmingmethod[=\\s]+(cowo|\"cowo\"|'cowo')(\\s|$)",
+        get_property("prusias_ploop_garboAdditionalArg")).find();
+}
+
 boolean shouldSaveLeg2PearloFishy() {
     if (!leg2PearloEnabled() || freePearloFishy() <= have_effect($effect[Fishy])) return false;
     // Leave Fishy available for Garbo's explicitly selected underwater farming.
     string args = get_property("prusias_ploop_garboAdditionalArg").to_lower_case();
-    if (create_matcher("(^|\\s)(?:farmingmethod[=\\s]+cowo|yachtzeechain)(\\s|$)", args).find()
+    if (garboUsesCowo() || create_matcher("(^|\\s)yachtzeechain(\\s|$)", args).find()
             || can_adventure($location[The Sunken Party Yacht])
             || get_property("prusias_ploop_yachtzeeOption").to_boolean()) return false;
     return bringWineglassToInventory() && leg2OverflowPearloEstimates().count() > 0;
@@ -2599,36 +2612,74 @@ void farmLeg2OverflowPearls(int floor) {
     }
 }
 
-void burnLeg2Overflow(int floor) {
-    int turns = my_adventures() - floor;
-    if (turns <= 0) return;
-    if (ploopEncounterPending()) abort("ERROR_PLOOP: Finish the current encounter before burning Leg 2 overflow.");
-
-    location farm = $location[Barf Mountain];
-    boolean overdrunk = my_inebriety() > inebriety_limit();
-    boolean canFight = !overdrunk || bringWineglassToInventory();
-    if (!can_adventure(farm) || !canFight) {
-        if (available_amount($item[Beach Comb]) > 0 || available_amount($item[driftwood beach comb]) > 0) {
-            print("Leg 2 overflow: combing for up to " + turns + " paid adventures.", "teal");
-            string comboError = catch {
-                useCombo(turns, true);
-            };
-            if (ploopEncounterPending())
-                abort("ERROR_PLOOP: Finish the beach choice before rerunning ploop run nightcap.");
-            if (comboError != "") print("Leg 2 overflow: Combo stopped: " + comboError, "orange");
-        }
-        if (my_adventures() <= floor) return;
-        farm = $location[The Dire Warren];
-        if (!can_adventure(farm) || !canFight) return;
+boolean dressForCowoOverflow(boolean overdrunk) {
+    string objective = "moxie, 0.2 muscle, 0.2 weapon damage, 0.2 weapon damage percent, adventure underwater";
+    if (my_familiar() != $familiar[none] && !my_familiar().underwater)
+        objective += ", underwater familiar";
+    boolean needsFoodSpleenGear = needsStomachOrSpleenGear();
+    boolean needsLiverGear = !overdrunk && my_inebriety() > inebriety_limit() - equippedOrganCapacity("Liver Capacity");
+    foreach place in $slots[hat, weapon, off-hand, back, shirt, pants, acc1, acc2, acc3] {
+        item worn = equipped_item(place);
+        if ((overdrunk && worn == $item[Drunkula's wineglass])
+                || (needsFoodSpleenGear && (numeric_modifier(worn, "Stomach Capacity") > 0
+                    || numeric_modifier(worn, "Spleen Capacity") > 0))
+                || (needsLiverGear && numeric_modifier(worn, "Liver Capacity") > 0))
+            objective += ", +equip " + worn;
     }
+    // The rollover checkpoint needs the original item forms to still exist.
+    string foldables = get_property("maximizerFoldables");
+    boolean dressed;
+    try {
+        set_property("maximizerFoldables", "false");
+        dressed = maximize(objective, false);
+    } finally {
+        set_property("maximizerFoldables", foldables);
+    }
+    return dressed;
+}
 
+boolean prepareCowoOverflowFight() {
+    if (!boolean_modifier("Adventure Underwater") || (my_familiar() != $familiar[none]
+            && !my_familiar().underwater && !boolean_modifier("Underwater Familiar"))) return false;
+    if (my_inebriety() > inebriety_limit() && equipped_item($slot[off-hand]) != $item[Drunkula's wineglass])
+        return false;
+    item weapon = equipped_item($slot[weapon]);
+    if (weapon == $item[none]) return false;
+    boolean ranged = weapon_type(weapon) == $stat[Moxie];
+    int attack = my_buffedstat(ranged ? $stat[Moxie] : $stat[Muscle]);
+    int effectiveAttack = ranged ? floor(0.75 * attack) : attack;
+    float weaponDamage = floor(get_power(weapon) / 10.0) + numeric_modifier("Weapon Damage")
+        + (ranged ? numeric_modifier("Ranged Damage") : 0);
+    float damageMultiplier = 1.0 + numeric_modifier("Weapon Damage Percent") / 100.0;
+    boolean cannotMiss = boolean_modifier("Attacks Can't Miss");
+    foreach mob in $monsters[sea cow, sea cowboy, Mer-kin rustler] {
+        if (is_banished(mob)) continue;
+        int defense = monster_defense(mob);
+        int hitFloor = defense + 10 + floor(max(0, defense - 200) / 20.0);
+        float damage = (max(0, effectiveAttack - defense) + weaponDamage) * damageMultiplier;
+        // Leave room for fumbles and missed rounds well below the combat round cap.
+        if (my_buffedstat($stat[Moxie]) < monster_attack(mob) + 10
+                || (!cannotMiss && attack < hitFloor) || 5 * damage < monster_hp(mob))
+            return false;
+    }
+    if (have_effect($effect[Fishy]) > 0) return true;
+    if (!get_property("_fishyPipeUsed").to_boolean() && available_amount($item[fishy pipe]) > 0
+            && !use(1, $item[fishy pipe]))
+        print("Leg 2 overflow: could not use the fishy pipe.", "blue");
+    if (have_effect($effect[Fishy]) == 0 && get_property("skateParkStatus") == "ice"
+            && !get_property("_skateBuff1").to_boolean() && !cli_execute("skate lutz"))
+        print("Leg 2 overflow: could not get Fishy from Lutz.", "blue");
+    return have_effect($effect[Fishy]) > 0;
+}
+
+void burnLeg2OverflowFights(location farm, int floor, boolean overdrunk) {
     if (my_fullness() > fullness_limit() || my_spleen_use() > spleen_limit()) {
         int baselineLiver = inebriety_limit() - equippedOrganCapacity("Liver Capacity")
             - (my_familiar() == $familiar[Stooper] ? 1 : 0);
         // The two liver extenders and Stooper can add at most three.
         equipOrganExtenders(my_inebriety() <= baselineLiver + 3, true);
     }
-    if (overdrunk && !have_equipped($item[Drunkula's wineglass])) {
+    if (overdrunk && equipped_item($slot[off-hand]) != $item[Drunkula's wineglass]) {
         if (weapon_hands(equipped_item($slot[weapon])) > 1 && !equip($slot[weapon], $item[none]))
             abort("ERROR_PLOOP: Could not clear the weapon slot for Drunkula's wineglass.");
         if (!equip($slot[off-hand], $item[Drunkula's wineglass]))
@@ -2637,13 +2688,58 @@ void burnLeg2Overflow(int floor) {
     if (equipped_item($slot[weapon]) == $item[none] && can_equip($item[June cleaver])
             && item_amount($item[June cleaver]) > 0)
         equip($slot[weapon], $item[June cleaver]);
-    print("Leg 2 overflow: spending " + (my_adventures() - floor) + " adventures at " + farm + ".", "teal");
+    boolean cowo = farm == $location[The Coral Corral];
+    if (cowo && (!dressForCowoOverflow(overdrunk) || !prepareCowoOverflowFight())) return;
+    print("Leg 2 overflow: spending up to " + (my_adventures() - floor) + " adventures at " + farm + ".", "teal");
     int freeEncounters = 0;
-    while (my_adventures() > floor) {
+    // Between-battle checks run after the Fishy check. Budget a two-turn
+    // dive even with Fishy in case the effect is lost before the request.
+    int diveBuffer = cowo ? 1 : 0;
+    while (my_adventures() > floor + diveBuffer) {
+        if (cowo && !prepareCowoOverflowFight()) return;
         if (attackAt(farm)) freeEncounters = 0;
         else if (++freeEncounters >= 3)
             abort("ERROR_PLOOP: Three consecutive encounters at " + farm + " spent no adventures. Check the last encounter before rerunning nightcap.");
     }
+}
+
+void burnLeg2Overflow(int floor) {
+    if (my_adventures() <= floor) return;
+    if (ploopEncounterPending()) abort("ERROR_PLOOP: Finish the current encounter before burning Leg 2 overflow.");
+
+    location barf = $location[Barf Mountain];
+    location corral = $location[The Coral Corral];
+    location warren = $location[The Dire Warren];
+    boolean overdrunk = my_inebriety() > inebriety_limit();
+    boolean canFight = !overdrunk || bringWineglassToInventory();
+    if (canFight && can_adventure(barf)) {
+        burnLeg2OverflowFights(barf, floor, overdrunk);
+        return;
+    }
+    // The wineglass attack macro cannot tame a wild seahorse.
+    if (my_adventures() - floor >= 2 && canFight && garboUsesCowo() && get_property("seahorseName") != ""
+            && can_adventure(corral) && freePearloFishy() > 0) {
+        location previousLocation = my_location();
+        set_location(corral);
+        burnLeg2OverflowFights(corral, floor, overdrunk);
+        if (my_adventures() <= floor) return;
+        set_location(previousLocation);
+        if (my_adventures() > floor + 1)
+            print("Leg 2 overflow: Coral Corral setup is unavailable for the remaining turns.", "blue");
+        restoreRolloverOutfitCheckpoint();
+    }
+    if (available_amount($item[Beach Comb]) > 0 || available_amount($item[driftwood beach comb]) > 0) {
+        int turns = my_adventures() - floor;
+        print("Leg 2 overflow: combing for up to " + turns + " paid adventures.", "teal");
+        string comboError = catch {
+            useCombo(turns, true);
+        };
+        if (ploopEncounterPending())
+            abort("ERROR_PLOOP: Finish the beach choice before rerunning ploop run nightcap.");
+        if (comboError != "") print("Leg 2 overflow: Combo stopped: " + comboError, "orange");
+    }
+    if (my_adventures() > floor && canFight && can_adventure(warren))
+        burnLeg2OverflowFights(warren, floor, overdrunk);
 }
 
 void spendLeg2RolloverOverflow() {
@@ -2896,11 +2992,7 @@ void main(string input) {
     }
     restoreHalloweenMPA();
 
-    //break hippy stone if always pvp
-    if (!get_property("prusias_ploop_neverPvpOverride").to_boolean() && get_property("prusias_ploop_alwaysPvP").to_boolean()) {
-        if (!hippy_stone_broken())
-            visit_url("peevpee.php?action=smashstone&pwd&confirm=on", true);
-    }
+    breakPvpStoneIfAlwaysEnabled();
     string [int] commands = input.split_string("\\s+");
     for(int i = 0; i < commands.count(); ++i){
         switch(commands[i].to_lower_case()){
