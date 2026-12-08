@@ -21515,7 +21515,7 @@
     }, {
       key: "dress",
       value: function dress(task, outfit) {
-        outfit.dress();
+        engine_get(engine_getPrototypeOf(Engine.prototype), "dress", this).call(this, task, outfit);
         fixFoldables(outfit);
         applyEffects(outfit.modifier.join(", ")); // HP/MP upkeep
   
