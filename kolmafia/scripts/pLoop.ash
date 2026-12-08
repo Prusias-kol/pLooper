@@ -63,6 +63,7 @@ prusias_ploop_postRunMoonTune = int
 prusias_ploop_optOutSmoking = boolean
 prusias_ploop_smokeMessage = string - message for pre-ascension campfire smokes. if empty, uses the default
 prusias_ploop_nightcapMPA = int
+prusias_ploop_coolerYetiNightcap = boolean - use the Cooler Yeti's adventure boost for the Leg 2 overdrink
 prusias_ploop_leg2BorrowedTimeMaxPrice = int - maximum Meat to pay for borrowed time before Leg 2 Garbo, empty or 0 disables
 prusias_ploop_garboAdditionalArg = string - requested Garbo arguments; farmingMethod cowo is omitted for a run when The Coral Corral is unavailable
 prusias_ploop_runBigPieAsdonPrefuel = boolean - opt in to post-run Asdon pie prefueling for all Garbo modes; defaults to false; pies must cost less than 2500 meat, with caps of 1100 fuel and 20000 meat in pie value per day/ascension; Garbo chooses the driving effect and tops off
@@ -345,6 +346,7 @@ void optional_help_info() {
     output.append(ploopHelpOptionHtml("prusias_ploop_openKnobTreasury", "Set to <b>true</b> to open Cobb's Knob Treasury after the ascension script. Farms the encryption key if needed (about 11 turns)."));
     output.append(ploopHelpOptionHtml("prusias_ploop_postRunMoonTune", "Moon sign ID to tune to after the run if your hewn moon-rune spoon can still tune. Leave empty to skip."));
     output.append(ploopHelpOptionHtml("prusias_ploop_nightcapMPA", "Meat per adventure to pass to CONSUME for nightcap. Empty or <b>false</b> uses <b>valueOfAdventure</b>."));
+    output.append(ploopHelpOptionHtml("prusias_ploop_coolerYetiNightcap", "Set to <b>true</b> to use the Cooler Yeti's 400 XP adventure boost for the Leg 2 overdrink when available. <b>garbo_chargeYeti</b> lets Garbo train the familiar."));
     output.append(ploopHelpOptionHtml("prusias_ploop_smokeMessage", "Pre-ascension campfire message. Leave empty for the default. Limit 100 characters. <b>%n</b> becomes the smoke number and <b>&amp;</b> becomes <b>and</b>."));
     output.append(ploopHelpOptionHtml("prusias_ploop_optOutSmoking", "Set to <b>true</b> to skip the four pre-ascension campfire smokes at Getaway Campsite."));
     output.append(ploopHelpOptionHtml("prusias_ploop_disableOffhandRemarkable", "Set to <b>true</b> to skip casting Offhand Remarkable during nightcap setup."));
@@ -1683,6 +1685,125 @@ void restoreEquippedGear(item[slot] gear) {
     }
 }
 
+boolean ploopEncounterPending();
+
+string nightcapDietCommand(boolean liverOnly) {
+    return liverOnly ? "CONSUME ORGANS 0 " + max(0, inebriety_limit() - my_inebriety()) + " 0" : "CONSUME ALL";
+}
+
+boolean coolerYetiNightcapEligible() {
+    if (!get_property("prusias_ploop_coolerYetiNightcap").to_boolean()) return false;
+    string mode = get_property("coolerYetiMode");
+    familiar yeti = $familiar[Cooler Yeti];
+    return mode == "adventures" || (mode == "" && have_familiar(yeti) && is_unrestricted(yeti) && yeti.experience >= 400);
+}
+
+string checkCoolerYetiNightcap(boolean activate) {
+    if (ploopEncounterPending()) return "";
+
+    familiar previous = my_familiar();
+    item previousGear = equipped_item($slot[familiar]);
+    boolean gearLocked = previous != $familiar[Cooler Yeti] && is_familiar_equipment_locked();
+    string result;
+    try {
+        // A locked familiar item would otherwise move onto the Yeti.
+        if (gearLocked) lock_familiar_equipment(false);
+        if ((!gearLocked || !is_familiar_equipment_locked()) && use_familiar($familiar[Cooler Yeti])) {
+            visit_url("main.php?talktoyeti=1", false);
+            if (activate && handling_choice() && last_choice() == 1560
+                    && available_choice_options() contains 2) {
+                run_choice(2);
+                // Mafia records the submitted option. Reopen the chat if
+                // needed to verify the server actually queued the boost.
+                if (!ploopEncounterPending()) visit_url("main.php?talktoyeti=1", false);
+            }
+            if (handling_choice() && last_choice() == 1560) {
+                if (get_property("coolerYetiMode") == "adventures") result = "adventures";
+                else if (!activate && available_choice_options() contains 2) result = "offered";
+                run_choice(1);
+            }
+        }
+    } finally {
+        if (ploopEncounterPending())
+            abort("ERROR_PLOOP: Finish the current encounter before rerunning ploop run nightcap.");
+        if (my_familiar() != previous && !use_familiar(previous))
+            abort("ERROR_PLOOP: Could not restore the nightcap familiar after talking to the Cooler Yeti.");
+        if (equipped_item($slot[familiar]) != previousGear && !equip($slot[familiar], previousGear))
+            abort("ERROR_PLOOP: Could not restore the nightcap familiar equipment after talking to the Cooler Yeti.");
+        if (gearLocked && !is_familiar_equipment_locked()) {
+            lock_familiar_equipment(true);
+            if (!is_familiar_equipment_locked())
+                abort("ERROR_PLOOP: Could not restore the familiar equipment lock after talking to the Cooler Yeti.");
+        }
+    }
+    return result;
+}
+
+boolean coolerYetiPreviewIsSafe(string report) {
+    matcher plan = create_matcher("Your ideal diet: ([^\\r\\n<]+)", report);
+    if (!plan.find()) return false;
+    int liverRoom = inebriety_limit() - my_inebriety();
+    boolean foundDrink;
+    foreach index, action in entity_decode(plan.group(1)).split_string(";\\s*") {
+        // Food can reopen liver, and the fork/mug maximizer can strip liver gear.
+        if (action.starts_with("eat ") || (action.starts_with("maximize ") && equippedOrganCapacity("Liver Capacity") > 0))
+            return false;
+        if (!action.starts_with("drinksilent ")) continue;
+        string drink = action.substring(length("drinksilent "));
+        if (create_matcher("^[0-9]+\\s", drink).find()) return false;
+        item booze = drink.to_item();
+        if (booze == $item[Frosty's frosty mug]) continue;
+        if (foundDrink || booze.inebriety <= liverRoom || booze.adventures == "0") return false;
+        foundDrink = true;
+    }
+    return foundDrink;
+}
+
+string prepareCoolerYetiNightcap(boolean liverOnly, int mpa) {
+    boolean queued = get_property("coolerYetiMode") == "adventures";
+    // A visit with a different boost queued can leave Mafia's daily flag set.
+    if (!queued && get_property("_coolerYetiAdventures").to_boolean()) {
+        string liveOffer = checkCoolerYetiNightcap(false);
+        if (liveOffer == "") return "";
+        queued = liveOffer == "adventures";
+    }
+
+    if (liverOnly && !needsStomachOrSpleenGear()) {
+        // Keep stock CONSUME's optional cleaners from filling expanded
+        // capacity already worn in the rollover outfit.
+        foreach place in $slots[hat, weapon, off-hand, back, shirt, pants, acc1, acc2, acc3] {
+            item worn = equipped_item(place);
+            if ((numeric_modifier(worn, "Stomach Capacity") > 0 || numeric_modifier(worn, "Spleen Capacity") > 0)
+                    && !equip(place, $item[none]))
+                abort("ERROR_PLOOP: Could not clear " + worn + " for the liver-only nightcap.");
+        }
+    }
+
+    item shotglass = $item[mime army shotglass];
+    if (!queued && (!liverOnly || my_inebriety() < inebriety_limit()
+            || (item_amount(shotglass) > 0 && !get_property("_mimeArmyShotglassUsed").to_boolean()))) {
+        if (!cli_execute(nightcapDietCommand(liverOnly) + " VALUE " + mpa))
+            abort("ERROR_PLOOP: CONSUME stopped while filling organs before the Cooler Yeti nightcap. Rerun ploop run nightcap.");
+        equipOrganExtenders(true, !liverOnly);
+    }
+    if (my_inebriety() > inebriety_limit()) return "";
+
+    // A new boost waits for full liver. A queued one can go on a single
+    // drink that exceeds any remaining room, such as after equipping Stooper.
+    if ((queued || my_inebriety() == inebriety_limit())
+            && (item_amount(shotglass) == 0 || get_property("_mimeArmyShotglassUsed").to_boolean())) {
+        string command = "CONSUME ORGANS 0 0 0 NIGHTCAP VALUE " + mpa;
+        if (coolerYetiPreviewIsSafe(cli_execute_output(command + " SIM"))
+                && checkCoolerYetiNightcap(!queued) == "adventures") {
+            print("Leg 2: using the Cooler Yeti boost for the nightcap.", "teal");
+            return command;
+        }
+    }
+    if (get_property("coolerYetiMode") == "adventures")
+        abort("ERROR_PLOOP: The Cooler Yeti boost is queued, but CONSUME could not confirm a safe overdrink. Check the diet, liver gear, and shotglass before rerunning ploop run nightcap.");
+    return "";
+}
+
 void consumeNightcapDiet(string checkpoint, string stage, string nextStage, int mpa, boolean resuming) {
     string resumeCommand = checkpoint == leg1PearloStage ? "ploop run preascend" : "ploop run nightcap";
     boolean liverOnly = stage == "liver";
@@ -1696,9 +1817,13 @@ void consumeNightcapDiet(string checkpoint, string stage, string nextStage, int 
             abort("ERROR_PLOOP: Nightcap started overdrunk at " + my_inebriety() + "/" + inebriety_limit() + ".");
         if (stage != "") set_property(checkpoint, stage);
         boolean consumed = true;
+        string command;
+        if (checkpoint != leg1PearloStage && my_inebriety() <= inebriety_limit()
+                && (coolerYetiNightcapEligible() || (resuming && get_property("coolerYetiMode") == "adventures")))
+            command = prepareCoolerYetiNightcap(liverOnly, mpa);
         if (my_inebriety() <= inebriety_limit()) {
-            string diet = liverOnly ? "CONSUME ORGANS 0 " + (inebriety_limit() - my_inebriety()) + " 0" : "CONSUME ALL";
-            consumed = cli_execute(diet + " NIGHTCAP VALUE " + mpa);
+            if (command == "") command = nightcapDietCommand(liverOnly) + " NIGHTCAP VALUE " + mpa;
+            consumed = cli_execute(command);
             // Verify with the same liver capacity available to CONSUME.
             if (have_familiar($familiar[Stooper]) && !use_familiar($familiar[Stooper]))
                 abort("ERROR_PLOOP: Could not verify the nightcap with Stooper.");
@@ -2479,11 +2604,15 @@ void prepareNightcap(boolean splitDiet) {
     } else {
         print("We already have a Maid or Butler installed", "red");
     }
-    use_familiar($familiar[Stooper]);
-    if (my_inebriety() < inebriety_limit()) {
-        if (available_amount($item[tiny stillsuit]) > 0 || have_equipped($item[tiny stillsuit]))
-            cli_execute("drink stillsuit distillate");
-        else if (!splitDiet)
+    if (have_familiar($familiar[Stooper]) && !use_familiar($familiar[Stooper]))
+        abort("ERROR_PLOOP: Could not equip Stooper for nightcap prep.");
+    boolean yetiNightcap = coolerYetiNightcapEligible();
+    boolean yetiQueued = yetiNightcap && get_property("coolerYetiMode") == "adventures";
+    if (!yetiQueued && my_inebriety() < inebriety_limit()) {
+        boolean sipped = get_property("familiarSweat").to_int() >= 10
+            && (available_amount($item[tiny stillsuit]) > 0 || have_equipped($item[tiny stillsuit]))
+            && cli_execute("drink stillsuit distillate");
+        if (!sipped && !splitDiet && !yetiNightcap)
             cli_execute("CONSUME ALL VALUE " + (get_property("valueOfAdventure").to_int()));
     }
     if (get_property("prusias_ploop_alwaysPvP").to_boolean()) {
@@ -2493,7 +2622,8 @@ void prepareNightcap(boolean splitDiet) {
         } else {
             cli_execute("pvp_mab");
         }
-        use_familiar($familiar[Stooper]);
+        if (have_familiar($familiar[Stooper]) && !use_familiar($familiar[Stooper]))
+            abort("ERROR_PLOOP: Could not restore Stooper after nightcap PvP.");
     }
     if (available_amount($item[burning cape]) > 0) {
         cli_execute("equip burning cape");
@@ -2785,7 +2915,9 @@ void runNightcapPhase(boolean halloween) {
     if (trackNightcap) {
         string stage = get_property(leg2NightcapStage);
         if (stage == "" || stage == "false") {
-            if (my_inebriety() == inebriety_limit() && my_adventures() == 0) stage = "prepare";
+            boolean readyLiver = my_inebriety() == inebriety_limit()
+                || (my_inebriety() < inebriety_limit() && coolerYetiNightcapEligible());
+            if (readyLiver && my_adventures() == 0) stage = "prepare";
         } else {
             if (ploopEncounterPending()) abort("ERROR_PLOOP: Finish the current encounter before resuming nightcap.");
             restoreRolloverOutfitCheckpoint();
