@@ -14880,6 +14880,8 @@
   
   
   
+  // Free runaways count as attempts, and the quest item can show up on visit 21.
+  var friarWoodsAttemptLimit = 25;
   var FriarQuest = {
     name: "Friar",
     tasks: [{
@@ -14901,7 +14903,7 @@
         modifier: "-combat"
       },
       limit: {
-        soft: 20
+        soft: friarWoodsAttemptLimit
       }
     }, {
       name: "Neck",
@@ -14915,7 +14917,7 @@
         1428: 2
       },
       limit: {
-        soft: 20
+        soft: friarWoodsAttemptLimit
       }
     }, {
       name: "Elbow",
@@ -14926,7 +14928,7 @@
         modifier: "-combat"
       },
       limit: {
-        soft: 20
+        soft: friarWoodsAttemptLimit
       }
     }, {
       name: "Finish",
