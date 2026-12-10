@@ -131,7 +131,7 @@ record PloopChunk { string name; string description; };
 PloopChunk[int] PLOOP_CHUNKS = {
     new PloopChunk("breakfast", "Sets up leg 1 and runs breakfast."),
     new PloopChunk("leg1garbo", "Runs Garbo before ascension."),
-    new PloopChunk("preascend", "Prepares organs and spends remaining adventures and PvP fights before ascension. UTS loops can farm profitable pearls with a wineglass."),
+    new PloopChunk("preascend", "Prepares organs and spends remaining adventures and PvP fights before ascension. UTS loops can farm profitable pearls with a wineglass. Finishes by spending substats to generate Blood Cubic Zirconia items when available."),
     new PloopChunk("ascend", "Enters Valhalla and starts the configured ascension."),
     new PloopChunk("loopscript", "Runs the configured loop script."),
     new PloopChunk("postscriptprep", "Finishes the run and sets up leg 2. UTS loops without a wineglass run Pearlo after the steel organ."),
@@ -2053,6 +2053,43 @@ void runLeg1PearloPreAscend() {
     set_property(leg1PearloStage, "done");
 }
 
+void generatePreAscensionBczItems() {
+    if (ploopEncounterPending()) return;
+    if (!get_property("kingLiberated").to_boolean()
+            && get_property("csServicesPerformed").split_string(",").count() != 11) return;
+
+    if (!have_skill($skill[BCZ: Create Blood Thinner])) {
+        item source = $item[blood cubic zirconia];
+        // Mafia can count a socketed gem as available even when the codpiece is unworn.
+        if (item_amount(source) == 0) {
+            foreach socket in $slots[codpiece1, codpiece2, codpiece3, codpiece4, codpiece5] {
+                if (equipped_item(socket) != source) continue;
+                source = $item[The Eternity Codpiece];
+                break;
+            }
+        }
+        if (available_amount(source) == 0 || !is_unrestricted(source) || !can_equip(source)) return;
+        catch { equip(source); }
+    }
+
+    item[skill] products = {
+        $skill[BCZ: Create Blood Thinner]: $item[blood thinner],
+        $skill[BCZ: Prepare Spinal Tapas]: $item[spinal tapas],
+        $skill[BCZ: Craft a Pheromone Cocktail]: $item[pheromone cocktail]
+    };
+    foreach craft, product in products {
+        int startingAmount = item_amount(product);
+        while (have_skill(craft)) {
+            int before = item_amount(product);
+            // A rejected cast can set a Mafia error. Stop this skill and try the next one.
+            string castError = catch { use_skill(1, craft); };
+            if (castError != "" || item_amount(product) <= before) break;
+        }
+        int made = item_amount(product) - startingAmount;
+        if (made > 0) print("Pre-ascension BCZ made " + made + " " + product + ".", "teal");
+    }
+}
+
 void runPreAscensionPhase(boolean halloween) {
     if (get_property("ascensionsToday").to_int() != 0) {
         return;
@@ -2110,22 +2147,23 @@ void runPreAscensionPhase(boolean halloween) {
         if (!halloween) {
             prepPvp();
         }
-        return;
-    }
-
-    print("Breakfast leg end of day, overdrunk WITHOUT wineglass", "teal");
-    cli_execute("CONSUME ALL NIGHTCAP VALUE 100");
-    useCombo(false);
-
-    if (halloween) {
-        if (pvp_attacks_left() == 0) collectBonusPvpFights();
-        if (pvp_attacks_left() > 0) {
-            prepPvp();
-            spendPvpFightsIfNeeded();
-        }
     } else {
-        prepPvp();
+        print("Breakfast leg end of day, overdrunk WITHOUT wineglass", "teal");
+        cli_execute("CONSUME ALL NIGHTCAP VALUE 100");
+        useCombo(false);
+
+        if (halloween) {
+            if (pvp_attacks_left() == 0) collectBonusPvpFights();
+            if (pvp_attacks_left() > 0) {
+                prepPvp();
+                spendPvpFightsIfNeeded();
+            }
+        } else {
+            prepPvp();
+        }
     }
+    // Spend substats only after the other preascend actions are done.
+    generatePreAscensionBczItems();
 }
 
 void runAscensionPhase() {
