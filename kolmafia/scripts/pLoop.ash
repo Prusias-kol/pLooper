@@ -53,6 +53,7 @@ prusias_ploop_preAscendClanStashAcquireList = string,string...
 
 prusias_ploop_alwaysPvP = boolean
 prusias_ploop_leg1PvP = boolean
+prusias_ploop_meatGolemMaxPrice = int - maximum Meat to pay for a meat golem for early PvP, empty or 0 disables
 prusias_ploop_disableOffhandRemarkable = boolean
 prusias_ploop_neverPvpOverride = boolean
 
@@ -351,8 +352,9 @@ void optional_help_info() {
     output.append(ploopHelpOptionHtml("prusias_ploop_optOutSmoking", "Set to <b>true</b> to skip the four pre-ascension campfire smokes at Getaway Campsite."));
     output.append(ploopHelpOptionHtml("prusias_ploop_disableOffhandRemarkable", "Set to <b>true</b> to skip casting Offhand Remarkable during nightcap setup."));
     output.append(ploopHelpSectionHtml("PvP") + "<br>");
-    output.append(ploopHelpOptionHtml("prusias_ploop_alwaysPvP", "Set to <b>true</b> to break the Hippy Stone at startup and at the start of Leg 2, and run PvP at nightcap. Your items can be looted over rollover."));
+    output.append(ploopHelpOptionHtml("prusias_ploop_alwaysPvP", "Set to <b>true</b> to break the Hippy Stone at the start of each leg and run PvP at nightcap. Your items can be looted over rollover."));
     output.append(ploopHelpOptionHtml("prusias_ploop_leg1PvP", "Set to <b>true</b> to break the Hippy Stone before leg 1 Garbo, opening you to looting earlier in the day."));
+    output.append(ploopHelpOptionHtml("prusias_ploop_meatGolemMaxPrice", "Maximum Meat to pay for a meat golem when enabling early PvP. A positive value enables installing an owned copy or buying one within the limit. Leg 2 can install it after the run if trading was restricted at the start. Empty or <b>0</b> disables it."));
     output.append(ploopHelpOptionHtml("prusias_ploop_neverPvpOverride", "Set to <b>true</b> to skip pLoop's PvP actions."));
     output.append(ploopHelpOptionHtml("prusias_ploop_useAdvForPvpAtBoxingDaycare", "Set to <b>true</b> to spend 1 adventure on PvP fights at Boxing Daycare."));
     output.append(ploopHelpSectionHtml("Other automation") + "<br>");
@@ -639,11 +641,34 @@ void collectBonusPvpFights() {
     refresh_status();
 }
 
-void breakPvpStoneIfAlwaysEnabled() {
-    if (get_property("prusias_ploop_alwaysPvP").to_boolean()
-            && !get_property("prusias_ploop_neverPvpOverride").to_boolean()
-            && !hippy_stone_broken())
-        visit_url("peevpee.php?action=smashstone&pwd&confirm=on", true);
+void installMeatGolemForEarlyPvp() {
+    int maxPrice = get_property("prusias_ploop_meatGolemMaxPrice").to_int();
+    item golem = $item[meat golem];
+    if (maxPrice <= 0 || !is_unrestricted(golem)) return;
+    int[item] campground = get_campground();
+    if (campground[golem] > 0) return;
+
+    if (item_amount(golem) == 0 && get_property("autoSatisfyWithCloset").to_boolean()
+            && closet_amount(golem) > 0) take_closet(1, golem);
+    if (item_amount(golem) == 0 && can_interact()) {
+        if (storage_amount(golem) > 0) take_storage(1, golem);
+        // Mafia's buy() converts the price cap to a Java int.
+        else buy(1, golem, min(maxPrice, 2147483647));
+    }
+    // Require an inventory copy so use() cannot fall back to an uncapped purchase.
+    if (item_amount(golem) > 0) {
+        if (use(1, golem)) print("Installed a meat golem for PvP.", "teal");
+        else print("Could not install a meat golem for PvP.", "orange");
+    }
+}
+
+void breakPvpStoneEarly(boolean allowLeg1Preference) {
+    if (get_property("prusias_ploop_neverPvpOverride").to_boolean() || hippy_stone_broken()) return;
+    if (!get_property("prusias_ploop_alwaysPvP").to_boolean()
+            && !(allowLeg1Preference && get_property("prusias_ploop_leg1PvP").to_boolean())) return;
+
+    installMeatGolemForEarlyPvp();
+    visit_url("peevpee.php?action=smashstone&pwd&confirm=on", true);
 }
 
 void prepPvp() {
@@ -1465,13 +1490,7 @@ void runBreakfastPhase(boolean halloween) {
         return;
     }
 
-    if (!halloween
-            && !get_property("prusias_ploop_neverPvpOverride").to_boolean()
-            && (get_property("prusias_ploop_leg1PvP").to_boolean()
-                || get_property("prusias_ploop_alwaysPvP").to_boolean())
-            && !hippy_stone_broken()) {
-        visit_url("peevpee.php?action=smashstone&pwd&confirm=on", true);
-    }
+    breakPvpStoneEarly(!halloween);
 
     use_familiar($familiar[none]);
     runPloopBreakfast(false);
@@ -1595,6 +1614,7 @@ void runLeg1GarboPhase(boolean halloween) {
         return;
     }
 
+    breakPvpStoneEarly(!halloween);
     if (my_inebriety() <= inebriety_limit()
             && ((my_adventures() > 0 && my_familiar() != $familiar[Stooper])
                 || get_property(leg1PearloStage) == "planned")) {
@@ -2122,7 +2142,7 @@ void runLoopScriptPhase(boolean halloween) {
     }
 
     print("In 2nd leg", "teal");
-    breakPvpStoneIfAlwaysEnabled();
+    breakPvpStoneEarly(false);
     beforeScriptRuns();
     if (!get_property('kingLiberated').to_boolean() && !smolReadyForPrism()) {
         if (!halloween && get_property("prusias_ploop_pathId") == "49") {
@@ -2366,6 +2386,10 @@ void runPostScriptPrepPhase(boolean halloween) {
         visit_url("place.php?whichplace=nstower&action=ns_11_prism");
     }
     prepareUtsAftercoreTurns();
+    // Leg 2 can open PvP in Ronin before a golem can be bought.
+    if (get_property("prusias_ploop_alwaysPvP").to_boolean()
+            && !get_property("prusias_ploop_neverPvpOverride").to_boolean()
+            && hippy_stone_broken() && can_interact()) installMeatGolemForEarlyPvp();
     acquireSteelOrganIfNeeded();
     if (get_property("prusias_ploop_openKnobTreasury").to_boolean() && !knobOpen()) {
         openKnobTreasury();
@@ -2454,6 +2478,7 @@ void runLeg2GarboPhase(boolean halloween) {
         return;
     }
 
+    breakPvpStoneEarly(false);
     boolean kingLiberated = get_property("kingLiberated").to_boolean();
     int borrowedTimeMaxPrice = get_property("prusias_ploop_leg2BorrowedTimeMaxPrice").to_int();
     item borrowedTime = $item[borrowed time];
@@ -3124,7 +3149,6 @@ void main(string input) {
     }
     restoreHalloweenMPA();
 
-    breakPvpStoneIfAlwaysEnabled();
     string [int] commands = input.split_string("\\s+");
     for(int i = 0; i < commands.count(); ++i){
         switch(commands[i].to_lower_case()){
