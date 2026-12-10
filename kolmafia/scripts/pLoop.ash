@@ -131,7 +131,7 @@ record PloopChunk { string name; string description; };
 PloopChunk[int] PLOOP_CHUNKS = {
     new PloopChunk("breakfast", "Sets up leg 1 and runs breakfast."),
     new PloopChunk("leg1garbo", "Runs Garbo before ascension."),
-    new PloopChunk("preascend", "Prepares organs and spends remaining adventures and PvP fights before ascension. UTS loops can farm profitable pearls with a wineglass. Finishes by spending substats to generate Blood Cubic Zirconia items when available."),
+    new PloopChunk("preascend", "Prepares organs and spends remaining adventures and PvP fights before ascension. UTS loops can farm profitable pearls with a wineglass. Opens MayDay supply packages, then spends substats to generate Blood Cubic Zirconia items when available."),
     new PloopChunk("ascend", "Enters Valhalla and starts the configured ascension."),
     new PloopChunk("loopscript", "Runs the configured loop script."),
     new PloopChunk("postscriptprep", "Finishes the run and sets up leg 2. UTS loops without a wineglass run Pearlo after the steel organ."),
@@ -2161,6 +2161,12 @@ void runPreAscensionPhase(boolean halloween) {
         } else {
             prepPvp();
         }
+    }
+    item maydayPackage = $item[MayDay&trade; supply package];
+    int maydayCount = item_amount(maydayPackage);
+    if (maydayCount > 0 && !ploopEncounterPending() && is_unrestricted(maydayPackage)) {
+        catch { use(maydayCount, maydayPackage); }
+        if (item_amount(maydayPackage) > 0) print("Could not open all MayDay supply packages before ascension.", "orange");
     }
     // Spend substats only after the other preascend actions are done.
     generatePreAscensionBczItems();
