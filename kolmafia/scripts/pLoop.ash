@@ -2114,8 +2114,9 @@ void runPreAscensionPhase(boolean halloween) {
         print("Leg 1 preascend: wineglass available, drunkenness " + my_inebriety() + "/" + inebriety_limit() + ".", "teal");
         // Allow CONSUME to finish the nightcap if Stooper still has liver space after distillate.
         if (!pearlRoute && my_familiar() == $familiar[Stooper] && my_inebriety() <= inebriety_limit()) {
-            string nightcapValue = halloween ? "9999" : (get_property("valueOfAdventure").to_int()/2).to_string();
-            cli_execute("CONSUME ALL NIGHTCAP VALUE " + nightcapValue);
+            int nightcapValue = halloween ? 9999 : (get_property("valueOfAdventure").to_int()/2);
+            // consumeNightcapDiet seems to be made for Pearlo, so not quite sure what to put in the args.
+            consumeNightcapDiet("", "liver", "", nightcapValue, false);
         }
 
         prepPvp();
