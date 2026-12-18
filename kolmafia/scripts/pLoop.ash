@@ -306,7 +306,7 @@ void ploopHelper() {
     output.append(ploopHelpEntryHtml("ploop init", "Prompts for a path ID and sets up paths without a dedicated init."));
     output.append(ploopHelpEntryHtml("ploop csinit", "Sets up Community Service (path 25)."));
     output.append(ploopHelpEntryHtml("ploop smolinit", "Sets up A Shrunken Adventurer am I (path 49)."));
-    output.append(ploopHelpEntryHtml("ploop utsinit", "Initializes pLooper for 11037 Leagues Under The Sea (pathId 55). Sets the ascension script to <b>underthesea</b>. Recommend running underthesea sim first."));
+    output.append(ploopHelpEntryHtml("ploop utsinit", "Initializes pLooper for 11037 Leagues Under The Sea (pathId 55). Sets the ascension script to <b>UnderTheSea</b>. Recommend running UnderTheSea sim first."));
     output.append(ploopHelpEntryHtml("ploop roboinit", "Sets up You, Robot (path 41)."));
     output.append(ploopHelpEntryHtml("ploop listInitArgs", "Shows current values for preferences set by the init commands."));
     output.append(ploopHelpSectionHtml("Run a full day") + "<br>");
@@ -448,7 +448,7 @@ void utsInit() {
     promptBasicInitProperties();
     set_property("prusias_ploop_ascensionType", user_prompt("What type of ascension are you doing? 1-Casual, 2-Normal (or Softcore), 3-Hardcore."));
     promptAscensionProperties(moonPrompt);
-    set_property("prusias_ploop_ascendScript", "underthesea");
+    set_property("prusias_ploop_ascendScript", "UnderTheSea");
     set_property("uts_postLoopFarmPearls", "false");
     set_property("uts_postLoopPrepCodpiece", "true");
     set_property("uts_postLoopRunOutEagleBanish", "true");
@@ -2200,6 +2200,11 @@ void runLoopScriptPhase(boolean halloween) {
         // that script aborts, so post-run preparation and garbo resume in the home clan.
         if (useLoopScriptClan) {
             cli_execute("/whitelist " + loopScriptClan);
+        }
+        // UnderTheSea.ash must be called with its exact case on case-sensitive filesystems (Linux).
+        // Older utsinit runs saved it as "underthesea", so correct that saved value.
+        if (get_property("prusias_ploop_ascendScript") == "underthesea") {
+            set_property("prusias_ploop_ascendScript", "UnderTheSea");
         }
         string errorMessage = catch {
             cli_execute(get_property("prusias_ploop_ascendScript"));
